@@ -8,7 +8,6 @@ services:
     container_name: gym-bot
     environment:
       - DISCORD_TOKEN=${DISCORD_TOKEN}
-      - GYM_CHANNEL_ID=${GYM_CHANNEL_ID}
     volumes:
       - .:/app
     depends_on:
