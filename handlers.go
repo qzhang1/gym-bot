@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"log"
 	"sort"
@@ -123,7 +124,7 @@ func (b *Bot) handleLeaderboard(s *discordgo.Session, i *discordgo.InteractionCr
 		if idx < len(medals) {
 			emoji = medals[idx]
 		}
-		text += fmt.Sprintf("%s **%s** — %d sessions\n", emoji, e.Username, e.Count)
+		text += fmt.Sprintf("%s **%s** — %d sessions · last: %s\n", emoji, e.Username, e.Count, formatLastWorkout(e.LastWorkout))
 	}
 	if text == "" {
 		text = "No workouts logged yet. Be the first!"
@@ -160,21 +161,7 @@ func (b *Bot) handleStats(s *discordgo.Session, i *discordgo.InteractionCreate) 
 		return
 	}
 
-	lastWorkoutStr := "Never"
-	if stats.LastWorkout.Valid {
-		t, err := time.Parse("2006-01-02 15:04:05", stats.LastWorkout.String)
-		if err == nil {
-			days := int(time.Since(t).Hours() / 24)
-			switch days {
-			case 0:
-				lastWorkoutStr = "Today"
-			case 1:
-				lastWorkoutStr = "Yesterday"
-			default:
-				lastWorkoutStr = fmt.Sprintf("%d days ago", days)
-			}
-		}
-	}
+	lastWorkoutStr := formatLastWorkout(stats.LastWorkout)
 
 	s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
 		Type: discordgo.InteractionResponseChannelMessageWithSource,
@@ -250,6 +237,25 @@ func (b *Bot) handleStreaks(s *discordgo.Session, i *discordgo.InteractionCreate
 			}},
 		},
 	})
+}
+
+// formatLastWorkout renders a SQLite timestamp as a relative day string.
+func formatLastWorkout(ts sql.NullString) string {
+	if !ts.Valid {
+		return "Never"
+	}
+	t, err := time.Parse("2006-01-02 15:04:05", ts.String)
+	if err != nil {
+		return "Never"
+	}
+	switch days := int(time.Since(t).Hours() / 24); days {
+	case 0:
+		return "Today"
+	case 1:
+		return "Yesterday"
+	default:
+		return fmt.Sprintf("%d days ago", days)
+	}
 }
 
 func respond(s *discordgo.Session, i *discordgo.InteractionCreate, msg string) {

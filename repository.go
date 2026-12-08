@@ -23,8 +23,9 @@ type WorkoutLogResult struct {
 }
 
 type LeaderboardEntry struct {
-	Username string
-	Count    int
+	Username    string
+	Count       int
+	LastWorkout sql.NullString
 }
 
 type UserWorkoutContext struct {
@@ -141,7 +142,7 @@ func (r *Repository) GetStats(ctx context.Context, userID, guildID string) (*Wor
 
 func (r *Repository) GetLeaderboard(ctx context.Context, guildID string) ([]LeaderboardEntry, error) {
 	rows, err := r.db.QueryContext(ctx, `
-		SELECT username, COUNT(*) as total
+		SELECT username, COUNT(*) as total, MAX(timestamp)
 		FROM workouts
 		WHERE guild_id = ?
 		  AND strftime('%Y', timestamp) = strftime('%Y', 'now')
@@ -157,7 +158,7 @@ func (r *Repository) GetLeaderboard(ctx context.Context, guildID string) ([]Lead
 	var entries []LeaderboardEntry
 	for rows.Next() {
 		var e LeaderboardEntry
-		if err := rows.Scan(&e.Username, &e.Count); err != nil {
+		if err := rows.Scan(&e.Username, &e.Count, &e.LastWorkout); err != nil {
 			log.Printf("scan leaderboard row: %v", err)
 			continue
 		}
