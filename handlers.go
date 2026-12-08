@@ -11,6 +11,9 @@ import (
 	"github.com/bwmarrin/discordgo"
 )
 
+// maxBulkWorkouts caps the /gym count option.
+const maxBulkWorkouts = 20
+
 type Bot struct {
 	session *discordgo.Session
 	repo    *Repository
@@ -36,24 +39,61 @@ func (b *Bot) OnInteraction(s *discordgo.Session, i *discordgo.InteractionCreate
 		b.handleStats(s, i)
 	case "streaks":
 		b.handleStreaks(s, i)
+	case "help":
+		b.handleHelp(s, i)
 	}
 }
 
 func (b *Bot) handleGymLog(s *discordgo.Session, i *discordgo.InteractionCreate) {
 	user := i.Member.User
+
+	var date *time.Time
+	count := 1
+	for _, opt := range i.ApplicationCommandData().Options {
+		switch opt.Name {
+		case "date":
+			d, err := time.Parse("2006-01-02", opt.StringValue())
+			if err != nil {
+				respond(s, i, "❌ Invalid date. Use ISO format, e.g. `2026-12-01`.")
+				return
+			}
+			if d.After(time.Now()) {
+				respond(s, i, "❌ Can't log workouts in the future.")
+				return
+			}
+			// noon UTC keeps the workout on the given calendar day
+			d = d.Add(12 * time.Hour)
+			date = &d
+		case "count":
+			count = int(opt.IntValue())
+		}
+	}
+	if count < 1 || count > maxBulkWorkouts {
+		respond(s, i, fmt.Sprintf("❌ Count must be between 1 and %d.", maxBulkWorkouts))
+		return
+	}
+
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	result, err := b.repo.LogWorkout(ctx, user.ID, user.Username, i.GuildID)
+	result, err := b.repo.LogWorkout(ctx, user.ID, user.Username, i.GuildID, date, count)
 	if err != nil {
 		respond(s, i, "❌ Failed to log workout.")
 		log.Printf("log workout for %s: %v", user.Username, err)
 		return
 	}
 
+	what := "workout logged"
+	if count > 1 {
+		what = fmt.Sprintf("%d workouts logged", count)
+	}
+	if date != nil {
+		what += " for " + date.Format("2006-01-02")
+	}
+
 	respond(s, i, fmt.Sprintf(
-		"🏋️ **%s**, workout logged! You've gone **%d** times in %d. 💪 **%d** workouts this week!",
-		user.Username, result.YearTotal, time.Now().Year(), result.WeekCount,
+		"🏋️ **%s**, %s! You've gone **%d** times in %d. 💪 **%d** workouts this week!",
+		user.Username, what, result.YearTotal, time.Now().Year(), result.WeekCount,
 	))
 }
 
@@ -201,7 +241,7 @@ func (b *Bot) handleStreaks(s *discordgo.Session, i *discordgo.InteractionCreate
 	medals := []string{"🥇", "🥈", "🥉"}
 	currentText := ""
 	for idx, streak := range streaks {
-		if idx >= 10 {
+		if idx >= 10 || streak.CurrentStreak == 0 {
 			break
 		}
 		emoji := ""
@@ -209,6 +249,9 @@ func (b *Bot) handleStreaks(s *discordgo.Session, i *discordgo.InteractionCreate
 			emoji = medals[idx]
 		}
 		currentText += fmt.Sprintf("%s **%s** — %d days\n", emoji, streak.Username, streak.CurrentStreak)
+	}
+	if currentText == "" {
+		currentText = "No active streaks. Hit the gym!"
 	}
 
 	sort.Slice(streaks, func(x, y int) bool {
@@ -244,7 +287,7 @@ func formatLastWorkout(ts sql.NullString) string {
 	if !ts.Valid {
 		return "Never"
 	}
-	t, err := time.Parse("2006-01-02 15:04:05", ts.String)
+	t, err := time.Parse(sqliteTimeLayout, ts.String)
 	if err != nil {
 		return "Never"
 	}
@@ -256,6 +299,58 @@ func formatLastWorkout(ts sql.NullString) string {
 	default:
 		return fmt.Sprintf("%d days ago", days)
 	}
+}
+
+func (b *Bot) handleHelp(s *discordgo.Session, i *discordgo.InteractionCreate) {
+	fields := []*discordgo.MessageEmbedField{
+		{
+			Name: "🏋️ /gym [date] [count]",
+			Value: fmt.Sprintf("Log a workout. Optionally backfill a past date (YYYY-MM-DD) "+
+				"or log several at once (1-%d).\n"+
+				"`/gym`\n`/gym date:2026-11-03`\n`/gym count:2`\n`/gym date:2026-11-03 count:3`", maxBulkWorkouts),
+		},
+		{
+			Name:  "↩️ /undo",
+			Value: "Remove the workout you logged most recently.\n`/undo`",
+		},
+		{
+			Name:  "🏆 /leaderboard",
+			Value: "Top 10 by workouts this year, with when each person last trained.\n`/leaderboard`",
+		},
+		{
+			Name:  "🔥 /streaks",
+			Value: "Top current streaks (consecutive days trained) and all-time longest streaks.\n`/streaks`",
+		},
+		{
+			Name:  "📊 /stats [user]",
+			Value: "Workout totals, streaks and last workout for you or someone else.\n`/stats`\n`/stats user:@alice`",
+		},
+		{
+			Name:  "😈 /insult <user>",
+			Value: "AI-generated roast based on their recent gym activity.\n`/insult user:@bob`",
+		},
+		{
+			Name:  "🌟 /compliment <user>",
+			Value: "AI-generated praise based on their recent gym activity.\n`/compliment user:@alice`",
+		},
+		{
+			Name:  "❓ /help",
+			Value: "Show this message.",
+		},
+	}
+
+	s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
+		Type: discordgo.InteractionResponseChannelMessageWithSource,
+		Data: &discordgo.InteractionResponseData{
+			Flags: discordgo.MessageFlagsEphemeral,
+			Embeds: []*discordgo.MessageEmbed{{
+				Title:       "💪 Gym Bot Commands",
+				Description: "`[ ]` = optional, `< >` = required",
+				Color:       0x9b59b6,
+				Fields:      fields,
+			}},
+		},
+	})
 }
 
 func respond(s *discordgo.Session, i *discordgo.InteractionCreate, msg string) {

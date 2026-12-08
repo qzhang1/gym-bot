@@ -39,6 +39,9 @@ type StreakInfo struct {
 	LongestStreak int
 }
 
+// sqliteTimeLayout matches SQLite's CURRENT_TIMESTAMP format.
+const sqliteTimeLayout = "2006-01-02 15:04:05"
+
 type Repository struct {
 	db *sql.DB
 }
@@ -47,22 +50,31 @@ func NewRepository(db *sql.DB) *Repository {
 	return &Repository{db: db}
 }
 
-func (r *Repository) LogWorkout(ctx context.Context, userID, username, guildID string) (*WorkoutLogResult, error) {
+// LogWorkout inserts count workouts. A nil timestamp means "now".
+func (r *Repository) LogWorkout(ctx context.Context, userID, username, guildID string, timestamp *time.Time, count int) (*WorkoutLogResult, error) {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
 
-	err = executeWithRetry(ctx, func() error {
-		_, err := tx.ExecContext(ctx,
-			"INSERT INTO workouts (user_id, username, guild_id) VALUES (?, ?, ?)",
-			userID, username, guildID,
-		)
-		return err
-	}, 3)
-	if err != nil {
-		return nil, err
+	ts := time.Now().UTC()
+	if timestamp != nil {
+		ts = timestamp.UTC()
+	}
+	tsStr := ts.Format(sqliteTimeLayout)
+
+	for n := 0; n < count; n++ {
+		err = executeWithRetry(ctx, func() error {
+			_, err := tx.ExecContext(ctx,
+				"INSERT INTO workouts (user_id, username, guild_id, timestamp) VALUES (?, ?, ?, ?)",
+				userID, username, guildID, tsStr,
+			)
+			return err
+		}, 3)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	var yearTotal int
@@ -88,7 +100,7 @@ func (r *Repository) UndoLastWorkout(ctx context.Context, userID, guildID string
 		WHERE id = (
 			SELECT id FROM workouts
 			WHERE user_id = ? AND guild_id = ?
-			ORDER BY timestamp DESC LIMIT 1
+			ORDER BY id DESC LIMIT 1
 		)
 	`, userID, guildID)
 	if err != nil {
@@ -168,8 +180,10 @@ func (r *Repository) GetLeaderboard(ctx context.Context, guildID string) ([]Lead
 }
 
 func (r *Repository) GetStreaks(ctx context.Context, guildID string) ([]StreakInfo, error) {
+	// One row per user; SQLite takes the bare username column from the
+	// MAX(id) row, i.e. the most recently logged name.
 	rows, err := r.db.QueryContext(ctx,
-		`SELECT DISTINCT user_id, username FROM workouts WHERE guild_id = ?`, guildID,
+		`SELECT user_id, username, MAX(id) FROM workouts WHERE guild_id = ? GROUP BY user_id`, guildID,
 	)
 	if err != nil {
 		return nil, err
@@ -180,7 +194,8 @@ func (r *Repository) GetStreaks(ctx context.Context, guildID string) ([]StreakIn
 	var users []userInfo
 	for rows.Next() {
 		var u userInfo
-		if err := rows.Scan(&u.id, &u.name); err != nil {
+		var maxID int64
+		if err := rows.Scan(&u.id, &u.name, &maxID); err != nil {
 			continue
 		}
 		users = append(users, u)

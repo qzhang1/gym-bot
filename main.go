@@ -54,6 +54,9 @@ func main() {
 	fmt.Println("Gym Bot shutting down.")
 }
 
+// minBulkWorkouts is a var because discordgo takes MinValue by pointer.
+var minBulkWorkouts = 1.0
+
 func commands() []*discordgo.ApplicationCommand {
 	userOption := func(desc string) *discordgo.ApplicationCommandOption {
 		return &discordgo.ApplicationCommandOption{
@@ -70,10 +73,28 @@ func commands() []*discordgo.ApplicationCommand {
 	}
 
 	return []*discordgo.ApplicationCommand{
-		{Name: "gym", Description: "Log a gym session"},
+		{
+			Name:        "gym",
+			Description: "Log a gym session",
+			Options: []*discordgo.ApplicationCommandOption{
+				{
+					Type:        discordgo.ApplicationCommandOptionString,
+					Name:        "date",
+					Description: "Backfill a past date (YYYY-MM-DD, default today)",
+				},
+				{
+					Type:        discordgo.ApplicationCommandOptionInteger,
+					Name:        "count",
+					Description: fmt.Sprintf("Number of workouts to log (1-%d, default 1)", maxBulkWorkouts),
+					MinValue:    &minBulkWorkouts,
+					MaxValue:    maxBulkWorkouts,
+				},
+			},
+		},
 		{Name: "undo", Description: "Remove your last logged session"},
 		{Name: "leaderboard", Description: "Show the top gym-goers"},
 		{Name: "streaks", Description: "Show the top current streaks"},
+		{Name: "help", Description: "Explain each command with examples"},
 		{
 			Name:        "stats",
 			Description: "View gym statistics",
